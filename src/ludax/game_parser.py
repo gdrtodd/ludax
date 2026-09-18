@@ -2590,20 +2590,17 @@ class GameRuleParser(Transformer):
             target_masks = collect_masks(state)
 
             # NOTE: this is a work in progress update to the connected logic to make sure it doesn't
-            # only consider components extended by the last move. Unfortunately it's 100x slower...
-            # mover_components = state.connected_components[piece] * (state.board[piece] == mover)
-            # vals = jnp.unique(mover_components, size=self.game_info.board_size, fill_value=0)
+            # only consider components extended by the last move. Unfortunately it's a fair bit slower
+            # at large batch sizes (i.e. 3x slower at batch size 4096) due to increased memory pressure
+            mover_components = state.connected_components[piece] * (state.board[piece] == mover)
+            vals = jnp.unique(mover_components, size=self.game_info.board_size, fill_value=0)
 
-            # def body_fn(i, connections):
-            #     component_val = vals[i]
-            #     fill_mask = (state.connected_components[piece] == component_val).astype(ACTION_DTYPE)
-            #     target_intersections = jnp.sum(target_masks & fill_mask, axis=1)
-            #     ret_val = jnp.maximum(connections, jnp.sum(target_intersections > 0))
-            #     ret_val = jax.lax.select(component_val == 0, connections, ret_val)
-            #     return ret_val
-
-            # connections = jax.lax.fori_loop(0, vals.shape[0], body_fn, 0)
-            # return connections
+            component_masks = (state.connected_components[piece][None, :] == vals[:, None]).astype(ACTION_DTYPE)
+            target_intersections = jnp.sum(
+                target_masks[None, :, :] & component_masks[:, None, :], axis=2
+            )
+            component_connections = jnp.sum(target_intersections > 0, axis=1)
+            return jnp.max(jnp.where(vals == 0, 0, component_connections))
 
             # The connected components are necessarily computed in the update_additional_info call
             set_val = state.previous_actions[mover] + 1
