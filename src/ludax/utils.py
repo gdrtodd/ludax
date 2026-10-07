@@ -762,7 +762,7 @@ def _get_line_indices(game_info: GameInfo, n: int, orientation: Orientations):
 
         if orientation in [Orientations.BACK_DIAGONAL, Orientations.DIAGONAL, Orientations.ANY]:
             for row in range(height - n + 1):
-                for col in range(width - n + 1):
+                for col in range(width): # "diagonal" lines in a hex-rectangle board are just vertical lines, so we can iterate over all columns
                     start = row * width + col
                     indices.append(jnp.arange(start, start + n * width, width))
 

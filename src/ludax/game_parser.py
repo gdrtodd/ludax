@@ -2519,13 +2519,13 @@ class GameRuleParser(Transformer):
                 return state.passed.all()
 
         else:
-            if player_ref == PlayerAndMoverRefs.P1:
-                idx = 0
-            elif player_ref == PlayerAndMoverRefs.P2:
-                idx = 1
+            if player_ref == PlayerAndMoverRefs.MOVER:
+                offset = 0
+            elif player_ref == PlayerAndMoverRefs.OPPONENT:
+                offset = 1
 
             def predicate_fn(state):
-                return state.passed[idx]
+                return state.passed[(state.current_player + offset) % 2]
 
         return predicate_fn, {}
     
@@ -2545,7 +2545,7 @@ class GameRuleParser(Transformer):
             result = all_values.sum(axis=0)
             return result
             
-        return function_fn, children_info
+        return function_fn, {}
 
     def function_constant(self, children):
         '''
@@ -2591,7 +2591,9 @@ class GameRuleParser(Transformer):
 
             # NOTE: this is a work in progress update to the connected logic to make sure it doesn't
             # only consider components extended by the last move. Unfortunately it's a fair bit slower
-            # at large batch sizes (i.e. 3x slower at batch size 4096) due to increased memory pressure
+            # at large batch sizes (i.e. 3x slower at batch size 4096 on a 4090 GPU) due to increased 
+            # memory pressure -- probably worth making it auto-detect situations in which we can use
+            # the faster version
             mover_components = state.connected_components[piece] * (state.board[piece] == mover)
             vals = jnp.unique(mover_components, size=self.game_info.board_size, fill_value=0)
 

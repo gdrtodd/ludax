@@ -199,11 +199,7 @@ class GameInfoExtractor(Visitor):
             self.game_state_attributes.append("connected_components")
             self.defaults.append(jnp.zeros((self.game_info.num_piece_types, self.game_info.board_size), dtype=ACTION_DTYPE))
 
-    def play_effects(self, tree):
-        '''
-        Play effects might require referencing the score. Currently, effects are the only way
-        to change the score so we don't need to separately look for things like the "score" function
-        '''
+    def function_score(self, tree):
         if "scores" not in self.game_state_attributes:
             self.game_state_attributes.append("scores")
             self.defaults.append(jnp.zeros(2, dtype=REWARD_DTYPE))
@@ -269,11 +265,17 @@ class GameInfoExtractor(Visitor):
 
     def effect_capture(self, tree):
         '''
-        Track which board positions had a piece captured in the last move
+        Track which board positions had a piece captured in the last move. In the
+        parser, a capture always writes to scores even if they're not changed so
+        we need to track it
         '''
         if "captured" not in self.game_state_attributes:
             self.game_state_attributes.append("captured")
             self.defaults.append(jnp.zeros(self.game_info.board_size, dtype=jnp.bool_))
+
+        if "scores" not in self.game_state_attributes:
+            self.game_state_attributes.append("scores")
+            self.defaults.append(jnp.zeros(2, dtype=REWARD_DTYPE))
 
     def effect_extra_turn(self, tree):
         '''
@@ -291,6 +293,16 @@ class GameInfoExtractor(Visitor):
         if "promoted" not in self.game_state_attributes:
             self.game_state_attributes.append("promoted")
             self.defaults.append(jnp.zeros(self.game_info.board_size, dtype=jnp.bool_))
+
+    def effect_increment_score(self, tree):
+        if "scores" not in self.game_state_attributes:
+            self.game_state_attributes.append("scores")
+            self.defaults.append(jnp.zeros(2, dtype=REWARD_DTYPE))
+
+    def effect_set_score(self, tree):
+        if "scores" not in self.game_state_attributes:
+            self.game_state_attributes.append("scores")
+            self.defaults.append(jnp.zeros(2, dtype=REWARD_DTYPE))
 
     def mask_captured(self, tree):
         '''
@@ -326,11 +338,21 @@ class GameInfoExtractor(Visitor):
             num_move_types = len(MoveTypes)
             self.defaults.append(jnp.zeros((2, self.game_info.num_piece_types, num_move_types), dtype=jnp.bool_))
 
+    def predicate_passed(self, tree):
+        if "passed" not in self.game_state_attributes:
+            self.game_state_attributes.append("passed")
+            self.defaults.append(jnp.zeros(2, dtype=jnp.bool_))
+
     def mask_line_of(self, tree):
         '''
         The line_of mask uses sliding logic
         '''
         self.game_info.uses_slide_logic = True
+
+    def result_by_score(self, tree):
+        if "scores" not in self.game_state_attributes:
+            self.game_state_attributes.append("scores")
+            self.defaults.append(jnp.zeros(2, dtype=REWARD_DTYPE))
 
     '''
     Custom assignments for relative directions (i.e. "forward")
