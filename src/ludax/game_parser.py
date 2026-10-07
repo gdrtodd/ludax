@@ -205,6 +205,19 @@ class GameRuleParser(Transformer):
             def next_player_fn(state):
                 return jax.lax.switch(state.phase_idx, next_player_fns, state)
 
+        # The "captured" and "hopped" masks describe only the most recent move, so they're cleared before
+        # each action is applied (moves and effects then add to them). This can't happen in the additional
+        # info function, since that runs after the action is applied but before the effects read the masks
+        reset_attributes = {
+            attribute: jnp.zeros(self.game_info.board_size, dtype=jnp.bool_)
+            for attribute in ["captured", "hopped"] if attribute in self.game_info.game_state_attributes
+        }
+        if len(reset_attributes) > 0:
+            base_apply_action_fn = apply_action_fn
+
+            def apply_action_fn(state, action):
+                return base_apply_action_fn(state._replace(**reset_attributes), action)
+
         play_rule_dict = {
             'action_size': max(action_sizes),
             'apply_action_fn': apply_action_fn,
@@ -644,8 +657,8 @@ class GameRuleParser(Transformer):
                     all_masks = collect_legal_masks(state)
 
                     # Determine whether the action is a hop or not based on the legal masks
-                    start, direction = action // self.num_directions, action % self.num_directions
-                    is_hop = all_masks[0, start, direction] == 1
+                    start, end = action // self.game_info.board_size, action % self.game_info.board_size
+                    is_hop = all_masks[0, start, end] == 1
 
                     return jax.lax.cond(
                         is_hop,
@@ -895,35 +908,10 @@ class GameRuleParser(Transformer):
 
                 return mask
 
-            if capture:
-                def apply_action_fn(state, action):
-                    start, direction = action // self.num_directions, action % self.num_directions
-                    step_index = self.slide_lookup[direction, start, 1]
-                    end_index = self.slide_lookup[direction, start, 2]
+            def get_hop_indices(action):
+                start, direction = action // self.num_directions, action % self.num_directions
+                return start, self.slide_lookup[direction, start, 1], self.slide_lookup[direction, start, 2]
 
-                    board = state.board.at[piece, end_index].set(state.current_player)
-                    board = board.at[piece, start].set(EMPTY)
-                    board = board.at[:, step_index].set(EMPTY)  # Remove the hopped-over piece
-
-                    captured_mask = jnp.zeros_like(state.captured).at[step_index].set(True)
-                    previous_actions = state.previous_actions.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(end_index))
-                    previous_starts = state.previous_starts.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(start))
-
-                    return state._replace(board=board, previous_actions=previous_actions, previous_starts=previous_starts, captured=captured_mask)
-                
-            else:
-                def apply_action_fn(state, action):
-                    start, direction = action // self.num_directions, action % self.num_directions
-                    end_index = self.slide_lookup[direction, start, 2]
-
-                    board = state.board.at[piece, end_index].set(state.current_player)
-                    board = board.at[piece, start].set(EMPTY)
-
-                    previous_actions = state.previous_actions.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(end_index))
-                    previous_starts = state.previous_starts.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(start))
-
-                    return state._replace(board=board, previous_actions=previous_actions, previous_starts=previous_starts)
-                
         else:
             indices = jnp.repeat(jnp.arange(self.game_info.board_size, dtype=ACTION_DTYPE), len(p1_direction_indices))
 
@@ -963,17 +951,36 @@ class GameRuleParser(Transformer):
                 )
 
                 return mask
-            
-            def apply_action_fn(state, action):
-                start_idx, end_idx = action // self.game_info.board_size, action % self.game_info.board_size
-                
-                board = state.board.at[piece, end_idx].set(state.current_player)
-                board = board.at[piece, start_idx].set(EMPTY)
-                previous_actions = state.previous_actions.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(end_idx))
-                previous_starts = state.previous_starts.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(start_idx))
 
-                return state._replace(board=board, previous_actions=previous_actions, previous_starts=previous_starts)
-        
+            def get_hop_indices(action):
+                start, end = action // self.game_info.board_size, action % self.game_info.board_size
+
+                # Each (start, end) pair corresponds to exactly one direction, which determines the hopped-over position
+                direction = jnp.argmax(self.slide_lookup[:, start, 2] == end)
+                return start, self.slide_lookup[direction, start, 1], end
+
+        # The hopped-over position is only tracked if the game refers to it (i.e. through the "hopped" mask)
+        track_hopped = "hopped" in self.game_info.game_state_attributes
+
+        def apply_action_fn(state, action):
+            start, step_index, end_index = get_hop_indices(action)
+
+            board = state.board.at[piece, end_index].set(state.current_player)
+            board = board.at[piece, start].set(EMPTY)
+
+            previous_actions = state.previous_actions.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(end_index))
+            previous_starts = state.previous_starts.at[jnp.array([state.current_player, 2])].set(ACTION_DTYPE(start))
+
+            tracked = {}
+            if capture:
+                board = board.at[:, step_index].set(EMPTY)  # Remove the hopped-over piece
+                tracked["captured"] = state.captured.at[step_index].set(True)
+
+            if track_hopped:
+                tracked["hopped"] = state.hopped.at[step_index].set(True)
+
+            return state._replace(board=board, previous_actions=previous_actions, previous_starts=previous_starts, **tracked)
+
         move_type_idx = list(MoveTypes).index(MoveTypes.HOP)
         def can_move_again_fn(state):
             direction_indices = all_direction_indices[state.current_player]
@@ -1332,9 +1339,8 @@ class GameRuleParser(Transformer):
 
         increment_score = optional_args[OptionalArgs.INCREMENT_SCORE]
 
-        # TODO: if some actions capture and others don't, we need to force an update
-        # to the "captured" field to set it back to empty -- maybe this happens in 
-        # the "additional info" function?
+        # The "captured" mask is cleared before each action (see play_rules), so captures from the move
+        # itself (e.g. hops) and from multiple capture effects accumulate over the turn
         def apply_effects_fn(state, original_player):
             updated_state = state._replace(current_player=original_player)
             child_mask = child_mask_fn(updated_state)
@@ -1347,7 +1353,7 @@ class GameRuleParser(Transformer):
             score_update = jax.lax.select(increment_score, to_capture.sum(), 0)
             scores = state.scores.at[original_player].set(state.scores[original_player] + score_update)
 
-            return state._replace(board=new_board, scores=scores, captured=to_capture)
+            return state._replace(board=new_board, scores=scores, captured=state.captured | to_capture)
         
         return apply_effects_fn
     
