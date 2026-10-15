@@ -98,3 +98,15 @@ We provide a demonstration of using the PGX AlphaZero implementation to train ag
 
 ## Interactive Mode
 To play a game interactively, run `python examples/02-ludax_gui/interactive.py`. This will launch an app on your local host on port 8080. After running the command, navigate to [http://127.0.0.1:8080](http://127.0.0.1:8080) and you will see the list games currently in the `games/` directory. Navigating to any of the links will let you playtest the game in the browser by clicking on a square to make your move.
+
+## Citing
+If you use Ludax in your work, please cite it as follows:
+```
+@article{todd2026ludax,
+  title={Ludax: A GPU-Accelerated Description Language for Board Games},
+  author={Todd, Graham and Padula, Alexander George and Soemers, Dennis JNJ and Earle, Sam and Togelius, Julian},
+  journal={Reinforcement Learning Journal},
+  volume={7},
+  year={2026}
+}
+```
